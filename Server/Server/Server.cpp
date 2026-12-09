@@ -179,6 +179,96 @@ int send_notice_message(int NewSessionIndex)
     return 0;
 }
 
+// Send a list of currently connected Session IDs
+int send_session_list(int ToSessionIndex)
+{
+    char ListMessage[DEFAULT_BUFLEN] = { 0 };
+    char SessionMessage[100];
+
+    // Add the list header
+    strcpy_s(ListMessage, "*** Connected Session ID ***\n");
+
+    // Loop through all available sessions
+    for (int i = 0; i < MAX_SESSION_LIMIT; ++i)
+    {
+        // Skip empty session slots
+        if (0 == g_SessionList[i].Socket)
+            continue;
+
+
+        sprintf_s(SessionMessage, "[%d]\n", i);
+
+        // Append the Session ID to the list
+        strcat_s(ListMessage, SessionMessage);
+    }
+    // Add the list footer
+    strcat_s(ListMessage, "*** End of List ***");
+
+    int ListMessageLength = strlen(ListMessage);
+
+    // Send the list to the client
+    int Result = send(
+        g_SessionList[ToSessionIndex].Socket,
+        ListMessage,
+        ListMessageLength,
+        0
+    );
+
+    // Check whether the message was sent successfully.
+    if (SOCKET_ERROR == Result)
+    {
+        printf("Send failed: %d\n", WSAGetLastError());
+
+        // Close the new client's session if sending fails.
+        close_session(ToSessionIndex);
+        return -1;
+    }
+
+    return 0;
+}
+
+
+// Send quit message to all connected clients
+int send_quit_message(int LeavingSessionIndex)
+{
+    char QuitMessage[BUFSIZ];
+
+    // Create a message containing the departing client's Session ID.
+    sprintf_s(QuitMessage,
+        "<Client with Session ID %d has left the server>",
+        LeavingSessionIndex);
+
+    int QuitMessageLength = strlen(QuitMessage);
+
+    // Loop through all connected clients
+    for (int i = 0; i < MAX_SESSION_LIMIT; ++i)
+    {
+        // Skip empty session slots
+        if (0 == g_SessionList[i].Socket)
+            continue;
+
+        // Do not send message to the client who is leaving
+        if (LeavingSessionIndex == i)
+            continue;
+
+        // Notify the remaining clients
+        int Result = send(
+            g_SessionList[i].Socket,
+            QuitMessage,
+            QuitMessageLength,
+            0
+        );
+
+        if (SOCKET_ERROR == Result)
+        {
+            printf("Send failed: %d\n", WSAGetLastError());
+            return -1;
+        }
+    }
+
+    return 0;
+}
+
 
 //----------------------------------------
 // Send a private message (whisper) to one specific client.
@@ -708,21 +798,38 @@ DWORD WINAPI RecvThread(void* arg)
         // or a normal message that should be broadcast to everyone.
         //----------------------------------------
 
-        // Messages beginning with '/w ' are treated as private messages.
-        if ('/' == g_SessionList[SessionIndex].MessageBuffer[0] &&
-            'w' == g_SessionList[SessionIndex].MessageBuffer[1] &&
-            ' ' == g_SessionList[SessionIndex].MessageBuffer[2])
+        // Check if the received message is a command
+        if ('/' == g_SessionList[SessionIndex].MessageBuffer[0])
         {
-            // Send the message to the specific Session ID.
-            whisper_to_one(
-                g_SessionList[SessionIndex].MessageBuffer,
-                g_SessionList[SessionIndex].MessageSize,
-                SessionIndex
-            );
+            // Whisper message command: /w SessionID message
+            if ('w' == g_SessionList[SessionIndex].MessageBuffer[1] &&
+                ' ' == g_SessionList[SessionIndex].MessageBuffer[2])
+            {
+                // Send the message to the specific Session ID.
+                whisper_to_one(
+                    g_SessionList[SessionIndex].MessageBuffer,
+                    g_SessionList[SessionIndex].MessageSize,
+                    SessionIndex
+                );
+            }
+            // List connected clients command: /l
+            else if ('l' == g_SessionList[SessionIndex].MessageBuffer[1])
+            {
+                send_session_list(SessionIndex);
+            }
+            // Quit command: /q
+            else if ('q' == g_SessionList[SessionIndex].MessageBuffer[1])
+            {
+                send_quit_message(SessionIndex);
+
+                // Close the client's session
+                close_session(SessionIndex);
+                return 0;
+            }
         }
         else
         {
-            // Messages without '/w ' are sent to all connected clients.
+            // Messages without any slash commands are sent to all connected clients.
             send_to_all(
                 SessionIndex,
                 g_SessionList[SessionIndex].MessageBuffer,
