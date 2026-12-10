@@ -9,6 +9,7 @@
 #include <windows.h>
 #include <stdio.h>
 #include <string.h>
+#include <string>
 
 /// Link with ws2_32.lib
 #pragma comment(lib, "Ws2_32.lib")
@@ -19,42 +20,252 @@
 
 SOCKET g_ConnectSocket = INVALID_SOCKET;   /// Socket connected to server
 
+// Stores incoming data until a complete packet is received.
+char g_PacketBuffer[RECV_BUFLEN];
+int g_PacketSize = 0;
+
+
+//----------------------------------------
+// Add packet markers and send a message to the server.
+// Packet format: <Message>
+//----------------------------------------
+int packet_send(const char Message[])
+{
+    char Packet[DEFAULT_BUFLEN];
+
+    // Calculate the length of the actual message.
+    int MessageLength = (int)strlen(Message);
+
+    // Check whether the message can fit inside the packet buffer.
+    if (MessageLength + 2 >= DEFAULT_BUFLEN)
+        return -1;
+
+    // Add the packet header.
+    Packet[0] = '<';
+
+    // Copy the actual message after the header.
+    memcpy(&Packet[1], Message, MessageLength);
+
+    // Add the packet trailer.
+    Packet[MessageLength + 1] = '>';
+
+    // Calculate the total packet size.
+    int PacketLength = MessageLength + 2;
+
+    // Keep track of how many bytes have been sent.
+    int TotalSent = 0;
+
+    // Continue sending until the entire packet has been sent.
+    while (TotalSent < PacketLength)
+    {
+        int Sent = send(
+            g_ConnectSocket,
+            &Packet[TotalSent],
+            PacketLength - TotalSent,
+            0
+        );
+
+        // Check whether sending failed.
+        if (Sent == SOCKET_ERROR || Sent == 0)
+            return -1;
+
+        // Update the number of bytes successfully sent.
+        TotalSent += Sent;
+    }
+
+    return 0;
+}
+
+
+//----------------------------------------
+// Append newly received data to PacketBuffer.
+//----------------------------------------
+int packet_assemble(const char RecvBuffer[], int RecvSize)
+{
+    // Check whether the received data can fit into PacketBuffer.
+    if (g_PacketSize + RecvSize >= RECV_BUFLEN)
+    {
+        g_PacketSize = 0;
+        memset(g_PacketBuffer, '\0', RECV_BUFLEN);
+        return -1;
+    }
+
+    // Append the newly received data to the existing packet buffer.
+    memcpy(
+        &g_PacketBuffer[g_PacketSize],
+        RecvBuffer,
+        RecvSize
+    );
+
+    // Update the number of bytes stored.
+    g_PacketSize += RecvSize;
+
+    // Add a null terminator.
+    g_PacketBuffer[g_PacketSize] = '\0';
+
+    return 0;
+}
+
+
+//----------------------------------------
+// Extract one complete packet from PacketBuffer.
+// Returns:
+//  1 = A complete message was extracted.
+//  0 = No complete message is available yet.
+// -1 = The message is too large.
+//----------------------------------------
+int packet_extract(char Message[], int MessageBufferSize)
+{
+    int Start = -1;
+    int End = -1;
+
+    // Find the beginning of a packet ('<').
+    for (int i = 0; i < g_PacketSize; ++i)
+    {
+        if (g_PacketBuffer[i] == '<')
+        {
+            Start = i;
+            break;
+        }
+    }
+
+    // No packet header was found.
+    if (Start == -1)
+    {
+        g_PacketSize = 0;
+        g_PacketBuffer[0] = '\0';
+        return 0;
+    }
+
+    // Remove any unwanted data before the packet header.
+    if (Start > 0)
+    {
+        memmove(
+            g_PacketBuffer,
+            &g_PacketBuffer[Start],
+            g_PacketSize - Start
+        );
+
+        g_PacketSize -= Start;
+        g_PacketBuffer[g_PacketSize] = '\0';
+    }
+
+    // Find the end of the packet ('>').
+    for (int i = 1; i < g_PacketSize; ++i)
+    {
+        if (g_PacketBuffer[i] == '>')
+        {
+            End = i;
+            break;
+        }
+    }
+
+    // No packet trailer was found yet.
+    // Wait for more data from the server.
+    if (End == -1)
+        return 0;
+
+    // Calculate the actual message length.
+    int MessageLength = End - 1;
+
+    // Check whether the message can fit into Message.
+    if (MessageLength >= MessageBufferSize)
+        return -1;
+
+    // Copy the message without '<' and '>'.
+    memcpy(Message, &g_PacketBuffer[1], MessageLength);
+    Message[MessageLength] = '\0';
+
+    // Remove the extracted packet from PacketBuffer.
+    int RemainingSize = g_PacketSize - (End + 1);
+
+    memmove(
+        g_PacketBuffer,
+        &g_PacketBuffer[End + 1],
+        RemainingSize
+    );
+
+    g_PacketSize = RemainingSize;
+    g_PacketBuffer[g_PacketSize] = '\0';
+
+    return 1;
+}
+
+
+
 DWORD WINAPI RecvThread(LPVOID arg)
 {
-    char RecvBuffer[RECV_BUFLEN];   /// Buffer to recv from socket
-    int  Result;                    /// Return value for function result
+    char RecvBuffer[RECV_BUFLEN];
+    char MessageBuffer[RECV_BUFLEN];
+
+    int Result;
+    int ExtractResult;
 
     while (true)
     {
-        /// Keep one byte free so the data always ends with '\0'.
-        Result = recv(g_ConnectSocket, RecvBuffer, RECV_BUFLEN - 1, 0);
+        // Receive data from the server.
+        Result = recv(
+            g_ConnectSocket,
+            RecvBuffer,
+            RECV_BUFLEN,
+            0
+        );
+
         if (0 == Result)
         {
             printf("\nConnection closed\n");
-            break;
+
+            ExitProcess(0);
+        
         }
+
         if (SOCKET_ERROR == Result)
         {
             printf("\nrecv failed: %d\n", WSAGetLastError());
             break;
         }
-        RecvBuffer[Result] = '\0';
 
-        /// One recv() can hold several messages, each ending with
-        /// '\0'. Print every one of them, not just the first.
-        printf("\nBytes received : %d\n", Result);
-        int Pos = 0;
-        while (Pos < Result)
+        // Add the newly received data to PacketBuffer.
+        if (packet_assemble(RecvBuffer, Result) == -1)
         {
-            char* Message = &RecvBuffer[Pos];
-            Pos += (int)strlen(Message) + 1;
-            if (Message[0] != '\0')
-                printf("Message received : %s\n", Message);
+            printf("Packet buffer is full.\n");
+            continue;
         }
+
+        // Extract all complete packets from PacketBuffer.
+        while (true)
+        {
+            ExtractResult = packet_extract(
+                MessageBuffer,
+                RECV_BUFLEN
+            );
+
+            // No complete packet is available yet.
+            if (ExtractResult == 0)
+                break;
+
+            // The extracted message is too large.
+            if (ExtractResult == -1)
+            {
+                printf("Packet message is too large.\n");
+
+                // Clear the packet buffer.
+                g_PacketSize = 0;
+                g_PacketBuffer[0] = '\0';
+
+                break;
+            }
+
+            // Display the extracted message.
+            printf("\nMessage received: %s\n", MessageBuffer);
+        }
+
         printf("Enter messages : ");
     }
+
     return 0;
 }
+
 
 int main(void)
 {
@@ -131,15 +342,16 @@ int main(void)
         if (NULL == fgets(MessageBuffer, DEFAULT_BUFLEN, stdin))
             break;
         MessageBuffer[strcspn(MessageBuffer, "\n")] = '\0';
-        BufferLen = (int)strlen(MessageBuffer) + 1;  /// include '\0'
+        // Send the message using packet_send().
+        Result = packet_send(MessageBuffer);
 
-        Result = send(g_ConnectSocket, MessageBuffer, BufferLen, 0);
-        if (SOCKET_ERROR == Result)
+        if (Result == -1)
         {
             printf("send failed: %d\n", WSAGetLastError());
             break;
         }
-        printf("Bytes sent: %d\n", Result);
+
+        printf("Message sent successfully.\n");
     }
 
     ///----------------------

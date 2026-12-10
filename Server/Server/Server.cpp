@@ -28,6 +28,11 @@ struct SessionInfo {
     char IPAddress[16];             // Stores the client's IP address.
     char MessageBuffer[DEFAULT_BUFLEN]; // Stores the latest message received.
     int MessageSize;                // Number of bytes in the received message.
+
+    // Stores incoming data until a complete packet is received.
+    char PacketBuffer[DEFAULT_BUFLEN];
+    int PacketSize;
+
     HANDLE hThread;                 // Handle of the thread assigned to this client.
     DWORD dwThreadID;               // ID of the thread assigned to this client.
     CRITICAL_SECTION cs_SessionList; // Prevents multiple threads from accessing shared data simultaneously.
@@ -43,6 +48,58 @@ int add_new_session(SOCKET NewSocket);
 void close_session(int SessionIndex);
 DWORD WINAPI RecvThread(void* arg);
 
+//----------------------------------------
+// Add packet markers and send a message to a client.
+// Packet format: <Message>
+//----------------------------------------
+int packet_send(int ToSessionIndex, const char Message[])
+{
+    char Packet[DEFAULT_BUFLEN];
+
+    // Calculate the length of the actual message.
+    int MessageLength = (int)strlen(Message);
+
+    // Check whether the message can fit inside the packet buffer.
+    // Two additional characters are needed for '<' and '>'.
+    if (MessageLength + 2 >= DEFAULT_BUFLEN)
+        return -1;
+
+    // Add the packet header.
+    Packet[0] = '<';
+
+    // Copy the actual message after the header.
+    memcpy(&Packet[1], Message, MessageLength);
+
+    // Add the packet trailer.
+    Packet[MessageLength + 1] = '>';
+
+    // Calculate the total packet size.
+    int PacketLength = MessageLength + 2;
+
+    // Keep track of how many bytes have been sent.
+    int TotalSent = 0;
+
+    // Continue sending until the entire packet has been sent.
+    while (TotalSent < PacketLength)
+    {
+        int Sent = send(
+            g_SessionList[ToSessionIndex].Socket,
+            &Packet[TotalSent],
+            PacketLength - TotalSent,
+            0
+        );
+
+        // Check whether sending failed.
+        if (Sent == SOCKET_ERROR || Sent == 0)
+            return -1;
+
+        // Update the number of bytes successfully sent.
+        TotalSent += Sent;
+    }
+
+    return 0;
+}
+
 
 //----------------------------------------
 // Exercise 4: Send a welcome message to a newly connected client.
@@ -52,28 +109,16 @@ int send_welcome_message(int ToSessionIndex)
     char WelcomeMessage[BUFSIZ];
     int WelcomeMessageLength;
 
-    // Create a welcome message containing the client's Session ID.
     sprintf_s(WelcomeMessage,
-        "<Welcome to my Multithreaded server! Your Session ID is %d>",
+        "Welcome to my Multithreaded server! Your Session ID is %d",
         ToSessionIndex);
 
-    // Calculate the number of characters in the message.
-    WelcomeMessageLength = strlen(WelcomeMessage);
+    // Send the message using packet_send().
+    int Result = packet_send(ToSessionIndex, WelcomeMessage);
 
-    // Send the welcome message to the newly connected client.
-    int Result = send(
-        g_SessionList[ToSessionIndex].Socket,
-        WelcomeMessage,
-        WelcomeMessageLength,
-        0
-    );
-
-    // Check whether the message was sent successfully.
-    if (SOCKET_ERROR == Result)
+    if (Result == -1)
     {
         printf("Send failed: %d\n", WSAGetLastError());
-
-        // Close the client's session if sending fails.
         close_session(ToSessionIndex);
         return -1;
     }
@@ -105,20 +150,14 @@ int session_info_message(int ToSessionIndex)
 
         // Create a message containing the existing client's Session ID.
         sprintf_s(InfoMessage,
-            "<Already connected client with session ID %d>", i);
+            "Already connected client with session ID %d", i);
 
         InfoMessageLength = strlen(InfoMessage);
 
         // Send the existing client's information to the new client.
-        int Result = send(
-            g_SessionList[ToSessionIndex].Socket,
-            InfoMessage,
-            InfoMessageLength,
-            0
-        );
+        int Result = packet_send(ToSessionIndex, InfoMessage);
 
-        // Check whether the message was sent successfully.
-        if (SOCKET_ERROR == Result)
+        if (Result == -1)
         {
             printf("Send failed: %d\n", WSAGetLastError());
             close_session(ToSessionIndex);
@@ -152,21 +191,19 @@ int send_notice_message(int NewSessionIndex)
 
         // Create a notification containing the new client's Session ID.
         sprintf_s(InfoMessage,
-            "<New client has connected. Session ID is %d>",
+            "New client has connected. Session ID is %d",
             NewSessionIndex);
 
         InfoMessageLength = strlen(InfoMessage);
 
         // Send the notification to the existing client.
-        int Result = send(
-            g_SessionList[i].Socket,
-            InfoMessage,
-            InfoMessageLength,
-            0
+        int Result = packet_send(
+            i,
+            InfoMessage
         );
 
         // Check whether the message was sent successfully.
-        if (SOCKET_ERROR == Result)
+        if (Result == -1)
         {
             printf("Send failed: %d\n", WSAGetLastError());
 
@@ -207,19 +244,12 @@ int send_session_list(int ToSessionIndex)
     int ListMessageLength = strlen(ListMessage);
 
     // Send the list to the client
-    int Result = send(
-        g_SessionList[ToSessionIndex].Socket,
-        ListMessage,
-        ListMessageLength,
-        0
-    );
+    int Result = packet_send(ToSessionIndex, ListMessage);
 
-    // Check whether the message was sent successfully.
-    if (SOCKET_ERROR == Result)
+
+    if (Result == -1)
     {
         printf("Send failed: %d\n", WSAGetLastError());
-
-        // Close the new client's session if sending fails.
         close_session(ToSessionIndex);
         return -1;
     }
@@ -235,7 +265,7 @@ int send_quit_message(int LeavingSessionIndex)
 
     // Create a message containing the departing client's Session ID.
     sprintf_s(QuitMessage,
-        "<Client with Session ID %d has left the server>",
+        "Client with Session ID %d has left the server",
         LeavingSessionIndex);
 
     int QuitMessageLength = strlen(QuitMessage);
@@ -252,18 +282,44 @@ int send_quit_message(int LeavingSessionIndex)
             continue;
 
         // Notify the remaining clients
-        int Result = send(
-            g_SessionList[i].Socket,
-            QuitMessage,
-            QuitMessageLength,
-            0
+        int Result = packet_send(
+            i,
+            QuitMessage
         );
 
-        if (SOCKET_ERROR == Result)
+        if (Result == -1)
         {
             printf("Send failed: %d\n", WSAGetLastError());
-            return -1;
         }
+    }
+
+    return 0;
+}
+
+// Send help message to the client
+int send_help_message(int ToSessionIndex)
+{
+    char HelpMessage[] =
+        "*** How to use this program ***\n"
+        " - Send direct message to a user : /w [SessionID] Message\n"
+        " - Show connected user list      : /l\n"
+        " - Quit and close the connection : /q\n"
+        " - Otherwise, all text will be broadcast to all connected clients\n"
+        "*** End of Help ***";
+
+    int HelpMessageLength = strlen(HelpMessage) + 1; // +1 for the terminator
+
+    // Send the help message to the client
+    int Result = packet_send(
+        ToSessionIndex,
+        HelpMessage
+    );
+
+    if (Result == -1)
+    {
+        printf("Send failed: %d\n", WSAGetLastError());
+        close_session(ToSessionIndex);
+        return -1;
     }
 
     return 0;
@@ -288,7 +344,7 @@ int whisper_to_one(char Message[], int MessageLength, int SessionIndex)
     char TargetSocket[BUFSIZ] = { 0 };
 
     // Message displayed when the private message cannot be sent.
-    char FailMessage[] = "<Fail to send a message>";
+    char FailMessage[] = "Fail to send a message";
     int FailMessageLength = strlen(FailMessage);
 
     // Messages displayed after successfully sending the private message.
@@ -320,11 +376,9 @@ int whisper_to_one(char Message[], int MessageLength, int SessionIndex)
     // A space is required to separate the Session ID from the message.
     if (MsgPos >= MessageLength || Message[MsgPos] != ' ')
     {
-        send(
-            g_SessionList[SessionIndex].Socket,
-            FailMessage,
-            FailMessageLength,
-            0
+        packet_send(
+            SessionIndex,
+            FailMessage
         );
         return -1;
     }
@@ -344,32 +398,28 @@ int whisper_to_one(char Message[], int MessageLength, int SessionIndex)
             // Create the private message.
             // Include the sender's Session ID so the recipient knows who sent it.
             sprintf_s(WhisperMessage,
-                "<Sender %d sent:%s>",
+                "Sender %d sent:%s",
                 SessionIndex,
                 &Message[MsgPos + 1]);
 
             WhisperMessageLength = strlen(WhisperMessage);
 
             // Send the private message to the intended recipient.
-            send(
-                g_SessionList[ToSessionID].Socket,
-                WhisperMessage,
-                WhisperMessageLength,
-                0
+            packet_send(
+                ToSessionID,
+                WhisperMessage
             );
 
             // Inform the sender that the message was sent.
             sprintf_s(SuccessMessage,
-                "<Message send to %s>",
+                "Message send to %s",
                 TargetSocket);
 
             SuccessMessageLength = strlen(SuccessMessage);
 
-            send(
-                g_SessionList[SessionIndex].Socket,
-                SuccessMessage,
-                SuccessMessageLength,
-                0
+            packet_send(
+                SessionIndex,
+                SuccessMessage
             );
 
             break;
@@ -379,11 +429,9 @@ int whisper_to_one(char Message[], int MessageLength, int SessionIndex)
     // If the target Session ID was not found, notify the sender.
     if (!sent)
     {
-        send(
-            g_SessionList[SessionIndex].Socket,
-            FailMessage,
-            FailMessageLength,
-            0
+        packet_send(
+            SessionIndex,
+            FailMessage
         );
         return -1;
     }
@@ -406,15 +454,13 @@ void send_to_all(int FromSessionIndex, char Message[], int MessageLength)
             continue;
 
         // Send the received message to the current client.
-        int Result = send(
-            g_SessionList[i].Socket,
-            Message,
-            MessageLength,
-            0
+        int Result = packet_send(
+            i,
+            Message
         );
 
         // Check whether sending the message failed.
-        if (SOCKET_ERROR == Result)
+        if (Result == -1)
         {
             printf("Send failed: %d\n", WSAGetLastError());
 
@@ -650,6 +696,10 @@ int add_new_session(SOCKET NewSocket)
             // Reset the message size because no message has been received yet.
             g_SessionList[SessionIndex].MessageSize = 0;
 
+            // Initialise the packet buffer for the new client.
+            memset(g_SessionList[SessionIndex].PacketBuffer, '\0', DEFAULT_BUFLEN);
+            g_SessionList[SessionIndex].PacketSize = 0;
+
             // Additional client information can be initialized here.
 
             // Return the array index as the client's Session ID.
@@ -692,6 +742,113 @@ void close_session(int SessionIndex)
     );
 }
 
+int packet_assemble(int SessionIndex, const char RecvBuffer[], int RecvSize)
+{
+
+    SessionInfo& Session = g_SessionList[SessionIndex];
+    // Check whether the received data can fit into the packet buffer
+    if (Session.PacketSize + RecvSize >= DEFAULT_BUFLEN)
+    {
+        Session.PacketSize = 0;
+        memset(Session.PacketBuffer, '\0', DEFAULT_BUFLEN);
+        return -1;
+    }
+
+    // Append the newly received data to the existing packet buffer
+    memcpy(&Session.PacketBuffer[Session.PacketSize],
+        RecvBuffer,
+        RecvSize);
+
+    // Update the number of bytes stored
+    Session.PacketSize += RecvSize;
+
+    // Add a null terminator
+    Session.PacketBuffer[Session.PacketSize] = '\0';
+
+    return 0;
+
+}
+
+int packet_extract(int SessionIndex, char Message[], int MessageBufferSize)
+{
+    SessionInfo& Session = g_SessionList[SessionIndex];
+
+    int Start = -1;
+    int End = -1;
+
+    // Find the beginning of a packet ('<').
+    for (int i = 0; i < Session.PacketSize; ++i)
+    {
+        if (Session.PacketBuffer[i] == '<')
+        {
+            Start = i;
+            break;
+        }
+    }
+
+    // No packet header was found.
+    if (Start == -1)
+    {
+        Session.PacketSize = 0;
+        Session.PacketBuffer[0] = '\0';
+        return 0;
+    }
+
+    // Remove any unwanted data before the packet header.
+    if (Start > 0)
+    {
+        memmove(
+            Session.PacketBuffer,
+            &Session.PacketBuffer[Start],
+            Session.PacketSize - Start
+        );
+
+        Session.PacketSize -= Start;
+        Session.PacketBuffer[Session.PacketSize] = '\0';
+    }
+
+    // Find the end of the packet ('>').
+    for (int i = 1; i < Session.PacketSize; ++i)
+    {
+        if (Session.PacketBuffer[i] == '>')
+        {
+            End = i;
+            break;
+        }
+    }
+
+    // No packet trailer was found yet.
+    // The packet is incomplete, so wait for more data.
+    if (End == -1)
+        return 0;
+
+    // Calculate the size of the actual message.
+    int MessageLength = End - 1;
+
+    // Check whether the message can fit into Message.
+    if (MessageLength >= MessageBufferSize)
+        return -1;
+
+    // Copy the message without '<' and '>'.
+    memcpy(Message, &Session.PacketBuffer[1], MessageLength);
+    Message[MessageLength] = '\0';
+
+    // Remove the extracted packet from PacketBuffer.
+    int RemainingSize = Session.PacketSize - (End + 1);
+
+    memmove(
+        Session.PacketBuffer,
+        &Session.PacketBuffer[End + 1],
+        RemainingSize
+    );
+
+    Session.PacketSize = RemainingSize;
+    Session.PacketBuffer[RemainingSize] = '\0';
+
+    // A complete packet was successfully extracted.
+    return 1;
+}
+
 
 //----------------------------------------
 // Thread function responsible for receiving messages
@@ -729,53 +886,97 @@ DWORD WINAPI RecvThread(void* arg)
             0
         );
 
+
         if (0 < RecvResult)
         {
-            //----------------------------------------
-            // A message was successfully received.
-            //----------------------------------------
+            // Add the newly received data to the packet buffer.
+            if (packet_assemble(SessionIndex, RecvBuffer, RecvResult) == -1)
+            {
+                printf("Packet buffer is full.\n");
+                continue;
+            }
 
-            // Enter the critical section before modifying shared session data.
-            EnterCriticalSection(
-                &g_SessionList[SessionIndex].cs_SessionList
-            );
+            // Try to extract complete packets from the packet buffer.
+            int ExtractResult;
 
-            // Copy the received message into the client's MessageBuffer.
-            // RecvResult determines how many bytes should be copied.
-            memcpy(
-                &g_SessionList[SessionIndex].MessageBuffer[0],
-                &RecvBuffer,
-                RecvResult
-            );
+            while (true)
+            {
+                ExtractResult = packet_extract(
+                    SessionIndex,
+                    g_SessionList[SessionIndex].MessageBuffer,
+                    DEFAULT_BUFLEN
+                );
 
-            // Store the number of bytes received.
-            g_SessionList[SessionIndex].MessageSize = RecvResult;
+                // No complete packet is available yet.
+                if (ExtractResult == 0)
+                    break;
 
-            // Leave the critical section after modifying the shared data.
-            LeaveCriticalSection(
-                &g_SessionList[SessionIndex].cs_SessionList
-            );
+                // The extracted message is too large.
+                if (ExtractResult == -1)
+                {
+                    printf("Packet message is too large.\n");
 
-            // Display information about the received message.
-            printf(
-                "Received from SessionIndex:%d, hThread:%d, ThreadID:%d\n",
-                SessionIndex,
-                g_SessionList[SessionIndex].hThread,
-                g_SessionList[SessionIndex].dwThreadID
-            );
+                    // Clear the packet buffer to discard the invalid data.
+                    g_SessionList[SessionIndex].PacketSize = 0;
+                    g_SessionList[SessionIndex].PacketBuffer[0] = '\0';
 
-            printf(
-                "Bytes received  : %d\n",
-                g_SessionList[SessionIndex].MessageSize
-            );
+                    break;
+                }
 
-            printf(
-                "Buffer received : %s\n",
-                g_SessionList[SessionIndex].MessageBuffer
-            );
+                // A complete packet was successfully extracted.
+                // Calculate the length of the actual message.
+                g_SessionList[SessionIndex].MessageSize =
+                    (int)strlen(g_SessionList[SessionIndex].MessageBuffer);
 
-            // TODO: Process the received packet.
+                printf("Received from SessionIndex: %d\n", SessionIndex);
+                printf("Message received: %s\n",
+                    g_SessionList[SessionIndex].MessageBuffer);
+
+                // Check if the received message is a command
+                if ('/' == g_SessionList[SessionIndex].MessageBuffer[0])
+                {
+                    // Whisper message command: /w SessionID message
+                    if ('w' == g_SessionList[SessionIndex].MessageBuffer[1] &&
+                        ' ' == g_SessionList[SessionIndex].MessageBuffer[2])
+                    {
+                        // Send the message to the specific Session ID.
+                        whisper_to_one(
+                            g_SessionList[SessionIndex].MessageBuffer,
+                            g_SessionList[SessionIndex].MessageSize,
+                            SessionIndex
+                        );
+                    }
+                    // List connected clients command: /l
+                    else if ('l' == g_SessionList[SessionIndex].MessageBuffer[1])
+                    {
+                        send_session_list(SessionIndex);
+                    }
+                    // Quit command: /q
+                    else if ('q' == g_SessionList[SessionIndex].MessageBuffer[1])
+                    {
+                        send_quit_message(SessionIndex);
+
+                        // Close the client's session
+                        close_session(SessionIndex);
+                        return 0;
+                    }
+                    else if ('h' == g_SessionList[SessionIndex].MessageBuffer[1])
+                    {
+                        send_help_message(SessionIndex);
+                    }
+                }
+                else
+                {
+                    // Messages without any slash commands are sent to all connected clients.
+                    send_to_all(
+                        SessionIndex,
+                        g_SessionList[SessionIndex].MessageBuffer,
+                        g_SessionList[SessionIndex].MessageSize
+                    );
+                }
+            }
         }
+
         else if (0 == RecvResult)
         {
             //----------------------------------------
@@ -793,49 +994,6 @@ DWORD WINAPI RecvThread(void* arg)
             break;
         }
 
-        //----------------------------------------
-        // Determine whether the received message is a private message
-        // or a normal message that should be broadcast to everyone.
-        //----------------------------------------
-
-        // Check if the received message is a command
-        if ('/' == g_SessionList[SessionIndex].MessageBuffer[0])
-        {
-            // Whisper message command: /w SessionID message
-            if ('w' == g_SessionList[SessionIndex].MessageBuffer[1] &&
-                ' ' == g_SessionList[SessionIndex].MessageBuffer[2])
-            {
-                // Send the message to the specific Session ID.
-                whisper_to_one(
-                    g_SessionList[SessionIndex].MessageBuffer,
-                    g_SessionList[SessionIndex].MessageSize,
-                    SessionIndex
-                );
-            }
-            // List connected clients command: /l
-            else if ('l' == g_SessionList[SessionIndex].MessageBuffer[1])
-            {
-                send_session_list(SessionIndex);
-            }
-            // Quit command: /q
-            else if ('q' == g_SessionList[SessionIndex].MessageBuffer[1])
-            {
-                send_quit_message(SessionIndex);
-
-                // Close the client's session
-                close_session(SessionIndex);
-                return 0;
-            }
-        }
-        else
-        {
-            // Messages without any slash commands are sent to all connected clients.
-            send_to_all(
-                SessionIndex,
-                g_SessionList[SessionIndex].MessageBuffer,
-                g_SessionList[SessionIndex].MessageSize
-            );
-        }
 
         // Additional error checking for socket operations can be added here.
         if (SOCKET_ERROR == RecvResult)
