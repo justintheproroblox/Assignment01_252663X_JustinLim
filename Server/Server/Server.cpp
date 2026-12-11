@@ -100,6 +100,113 @@ int packet_send(int ToSessionIndex, const char Message[])
     return 0;
 }
 
+int packet_assemble(int SessionIndex, const char RecvBuffer[], int RecvSize)
+{
+
+    SessionInfo& Session = g_SessionList[SessionIndex];
+    // Check whether the received data can fit into the packet buffer
+    if (Session.PacketSize + RecvSize >= DEFAULT_BUFLEN)
+    {
+        Session.PacketSize = 0;
+        memset(Session.PacketBuffer, '\0', DEFAULT_BUFLEN);
+        return -1;
+    }
+
+    // Append the newly received data to the existing packet buffer
+    memcpy(&Session.PacketBuffer[Session.PacketSize],
+        RecvBuffer,
+        RecvSize);
+
+    // Update the number of bytes stored
+    Session.PacketSize += RecvSize;
+
+    // Add a null terminator
+    Session.PacketBuffer[Session.PacketSize] = '\0';
+
+    return 0;
+
+}
+
+int packet_extract(int SessionIndex, char Message[], int MessageBufferSize)
+{
+    SessionInfo& Session = g_SessionList[SessionIndex];
+
+    int Start = -1;
+    int End = -1;
+
+    // Find the beginning of a packet ('<').
+    for (int i = 0; i < Session.PacketSize; ++i)
+    {
+        if (Session.PacketBuffer[i] == '<')
+        {
+            Start = i;
+            break;
+        }
+    }
+
+    // No packet header was found.
+    if (Start == -1)
+    {
+        Session.PacketSize = 0;
+        Session.PacketBuffer[0] = '\0';
+        return 0;
+    }
+
+    // Remove any unwanted data before the packet header.
+    if (Start > 0)
+    {
+        memmove(
+            Session.PacketBuffer,
+            &Session.PacketBuffer[Start],
+            Session.PacketSize - Start
+        );
+
+        Session.PacketSize -= Start;
+        Session.PacketBuffer[Session.PacketSize] = '\0';
+    }
+
+    // Find the end of the packet ('>').
+    for (int i = 1; i < Session.PacketSize; ++i)
+    {
+        if (Session.PacketBuffer[i] == '>')
+        {
+            End = i;
+            break;
+        }
+    }
+
+    // No packet trailer was found yet.
+    // The packet is incomplete, so wait for more data.
+    if (End == -1)
+        return 0;
+
+    // Calculate the size of the actual message.
+    int MessageLength = End - 1;
+
+    // Check whether the message can fit into Message.
+    if (MessageLength >= MessageBufferSize)
+        return -1;
+
+    // Copy the message without '<' and '>'.
+    memcpy(Message, &Session.PacketBuffer[1], MessageLength);
+    Message[MessageLength] = '\0';
+
+    // Remove the extracted packet from PacketBuffer.
+    int RemainingSize = Session.PacketSize - (End + 1);
+
+    memmove(
+        Session.PacketBuffer,
+        &Session.PacketBuffer[End + 1],
+        RemainingSize
+    );
+
+    Session.PacketSize = RemainingSize;
+    Session.PacketBuffer[RemainingSize] = '\0';
+
+    // A complete packet was successfully extracted.
+    return 1;
+}
+
 
 //----------------------------------------
 // Exercise 4: Send a welcome message to a newly connected client.
@@ -324,6 +431,40 @@ int send_help_message(int ToSessionIndex)
 
     return 0;
 }
+
+
+bool contains_banned_word(const char Message[])
+{
+    // List of banned words.
+    const char* BannedWords[] =
+    {
+        "badword1",
+        "badword2",
+        "badword3"
+    };
+
+    // Make a copy of the message.
+    char LowerMessage[DEFAULT_BUFLEN];
+    strcpy_s(LowerMessage, Message);
+
+    // Convert the copied message to lowercase.
+    // This makes the check ignore uppercase and lowercase differences.
+    _strlwr_s(LowerMessage, sizeof(LowerMessage));
+
+    // Check every banned word.
+    for (int i = 0; i < 3; ++i)
+    {
+        // Check whether the message contains the current banned word.
+        if (strstr(LowerMessage, BannedWords[i]) != NULL)
+        {
+            return true;
+        }
+    }   
+
+    // No banned words were found.
+    return false;
+}
+
 
 
 //----------------------------------------
@@ -742,113 +883,6 @@ void close_session(int SessionIndex)
     );
 }
 
-int packet_assemble(int SessionIndex, const char RecvBuffer[], int RecvSize)
-{
-
-    SessionInfo& Session = g_SessionList[SessionIndex];
-    // Check whether the received data can fit into the packet buffer
-    if (Session.PacketSize + RecvSize >= DEFAULT_BUFLEN)
-    {
-        Session.PacketSize = 0;
-        memset(Session.PacketBuffer, '\0', DEFAULT_BUFLEN);
-        return -1;
-    }
-
-    // Append the newly received data to the existing packet buffer
-    memcpy(&Session.PacketBuffer[Session.PacketSize],
-        RecvBuffer,
-        RecvSize);
-
-    // Update the number of bytes stored
-    Session.PacketSize += RecvSize;
-
-    // Add a null terminator
-    Session.PacketBuffer[Session.PacketSize] = '\0';
-
-    return 0;
-
-}
-
-int packet_extract(int SessionIndex, char Message[], int MessageBufferSize)
-{
-    SessionInfo& Session = g_SessionList[SessionIndex];
-
-    int Start = -1;
-    int End = -1;
-
-    // Find the beginning of a packet ('<').
-    for (int i = 0; i < Session.PacketSize; ++i)
-    {
-        if (Session.PacketBuffer[i] == '<')
-        {
-            Start = i;
-            break;
-        }
-    }
-
-    // No packet header was found.
-    if (Start == -1)
-    {
-        Session.PacketSize = 0;
-        Session.PacketBuffer[0] = '\0';
-        return 0;
-    }
-
-    // Remove any unwanted data before the packet header.
-    if (Start > 0)
-    {
-        memmove(
-            Session.PacketBuffer,
-            &Session.PacketBuffer[Start],
-            Session.PacketSize - Start
-        );
-
-        Session.PacketSize -= Start;
-        Session.PacketBuffer[Session.PacketSize] = '\0';
-    }
-
-    // Find the end of the packet ('>').
-    for (int i = 1; i < Session.PacketSize; ++i)
-    {
-        if (Session.PacketBuffer[i] == '>')
-        {
-            End = i;
-            break;
-        }
-    }
-
-    // No packet trailer was found yet.
-    // The packet is incomplete, so wait for more data.
-    if (End == -1)
-        return 0;
-
-    // Calculate the size of the actual message.
-    int MessageLength = End - 1;
-
-    // Check whether the message can fit into Message.
-    if (MessageLength >= MessageBufferSize)
-        return -1;
-
-    // Copy the message without '<' and '>'.
-    memcpy(Message, &Session.PacketBuffer[1], MessageLength);
-    Message[MessageLength] = '\0';
-
-    // Remove the extracted packet from PacketBuffer.
-    int RemainingSize = Session.PacketSize - (End + 1);
-
-    memmove(
-        Session.PacketBuffer,
-        &Session.PacketBuffer[End + 1],
-        RemainingSize
-    );
-
-    Session.PacketSize = RemainingSize;
-    Session.PacketBuffer[RemainingSize] = '\0';
-
-    // A complete packet was successfully extracted.
-    return 1;
-}
-
 
 //----------------------------------------
 // Thread function responsible for receiving messages
@@ -932,6 +966,16 @@ DWORD WINAPI RecvThread(void* arg)
                 printf("Message received: %s\n",
                     g_SessionList[SessionIndex].MessageBuffer);
 
+                // Check whether the message contains any banned words.
+                if (contains_banned_word(g_SessionList[SessionIndex].MessageBuffer))
+                {
+                    // Inform the sender that the message was blocked.
+                    packet_send(SessionIndex, "Your message contains a banned word.");
+
+                    // Skip the rest of this message and continue receiving.
+                    continue;
+                }
+
                 // Check if the received message is a command
                 if ('/' == g_SessionList[SessionIndex].MessageBuffer[0])
                 {
@@ -963,6 +1007,10 @@ DWORD WINAPI RecvThread(void* arg)
                     else if ('h' == g_SessionList[SessionIndex].MessageBuffer[1])
                     {
                         send_help_message(SessionIndex);
+                    }
+                    else
+                    {
+                        packet_send(SessionIndex, "This is not a valid command.");
                     }
                 }
                 else
