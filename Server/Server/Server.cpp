@@ -217,7 +217,7 @@ int send_welcome_message(int ToSessionIndex)
     int WelcomeMessageLength;
 
     sprintf_s(WelcomeMessage,
-        "Welcome to my Multithreaded server! Your Session ID is %d",
+        "Welcome to my Multithreaded server! Your Session ID is %d. Type /h for a list of chat commands.",
         ToSessionIndex);
 
     // Send the message using packet_send().

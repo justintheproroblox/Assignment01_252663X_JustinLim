@@ -1,3 +1,4 @@
+
 ///------------------------------
 /// Multithreaded socket client
 #ifndef WIN32_LEAN_AND_MEAN
@@ -31,6 +32,7 @@ int g_PacketSize = 0;
 //----------------------------------------
 int packet_send(const char Message[])
 {
+    // Temporary buffer used to construct the packet before sending it.
     char Packet[DEFAULT_BUFLEN];
 
     // Calculate the length of the actual message.
@@ -58,6 +60,7 @@ int packet_send(const char Message[])
     // Continue sending until the entire packet has been sent.
     while (TotalSent < PacketLength)
     {
+        // Send the remaining packet data starting from the current position.
         int Sent = send(
             g_ConnectSocket,
             &Packet[TotalSent],
@@ -85,6 +88,7 @@ int packet_assemble(const char RecvBuffer[], int RecvSize)
     // Check whether the received data can fit into PacketBuffer.
     if (g_PacketSize + RecvSize >= RECV_BUFLEN)
     {
+        // Discard the existing packet data if the buffer is full.
         g_PacketSize = 0;
         memset(g_PacketBuffer, '\0', RECV_BUFLEN);
         return -1;
@@ -116,6 +120,7 @@ int packet_assemble(const char RecvBuffer[], int RecvSize)
 //----------------------------------------
 int packet_extract(char Message[], int MessageBufferSize)
 {
+    // Store the positions of the packet header and trailer.
     int Start = -1;
     int End = -1;
 
@@ -132,6 +137,7 @@ int packet_extract(char Message[], int MessageBufferSize)
     // No packet header was found.
     if (Start == -1)
     {
+        // Clear the buffer because there is no valid packet to extract.
         g_PacketSize = 0;
         g_PacketBuffer[0] = '\0';
         return 0;
@@ -140,12 +146,14 @@ int packet_extract(char Message[], int MessageBufferSize)
     // Remove any unwanted data before the packet header.
     if (Start > 0)
     {
+        // Move the packet header and everything after it to the beginning.
         memmove(
             g_PacketBuffer,
             &g_PacketBuffer[Start],
             g_PacketSize - Start
         );
 
+        // Update the buffer size after removing the unwanted data.
         g_PacketSize -= Start;
         g_PacketBuffer[g_PacketSize] = '\0';
     }
@@ -176,15 +184,18 @@ int packet_extract(char Message[], int MessageBufferSize)
     memcpy(Message, &g_PacketBuffer[1], MessageLength);
     Message[MessageLength] = '\0';
 
-    // Remove the extracted packet from PacketBuffer.
+    // Calculate how many bytes remain after the extracted packet.
     int RemainingSize = g_PacketSize - (End + 1);
 
+    // Remove the extracted packet from PacketBuffer.
+    // Any additional packets are kept for the next extraction.
     memmove(
         g_PacketBuffer,
         &g_PacketBuffer[End + 1],
         RemainingSize
     );
 
+    // Update the buffer size after removing the extracted packet.
     g_PacketSize = RemainingSize;
     g_PacketBuffer[g_PacketSize] = '\0';
 
@@ -195,12 +206,19 @@ int packet_extract(char Message[], int MessageBufferSize)
 
 DWORD WINAPI RecvThread(LPVOID arg)
 {
+    // Temporary buffer for data received from the server.
     char RecvBuffer[RECV_BUFLEN];
+
+    // Buffer for storing one extracted message at a time.
     char MessageBuffer[RECV_BUFLEN];
 
+    // Stores the result returned by recv().
     int Result;
+
+    // Stores the result returned by packet_extract().
     int ExtractResult;
 
+    // Keep receiving data until the connection is closed or an error occurs.
     while (true)
     {
         // Receive data from the server.
@@ -213,14 +231,17 @@ DWORD WINAPI RecvThread(LPVOID arg)
 
         if (0 == Result)
         {
+            // The server has closed the connection.
             printf("\nConnection closed\n");
 
+            // Terminate the process when the connection is lost.
             ExitProcess(0);
-        
+
         }
 
         if (SOCKET_ERROR == Result)
         {
+            // Display the Winsock error code if receiving fails.
             printf("\nrecv failed: %d\n", WSAGetLastError());
             break;
         }
@@ -260,6 +281,7 @@ DWORD WINAPI RecvThread(LPVOID arg)
             printf("\nMessage received: %s\n", MessageBuffer);
         }
 
+        // Display the input prompt again after receiving messages.
         printf("Enter messages : ");
     }
 
@@ -300,9 +322,16 @@ int main(void)
     /// The sockaddr_in structure specifies the address family,
     /// IP address, and port of the server to be connected to.
     /// "127.0.0.1" is the loopback address (this computer).
+    // Clear the ServerAddress structure before assigning its values.
     memset(&ServerAddress, 0, sizeof(ServerAddress));
+
+    // Specify that the server uses IPv4.
     ServerAddress.sin_family = AF_INET;
+
+    // Convert the port number into network byte order.
     ServerAddress.sin_port = htons(DEFAULT_PORT);
+
+    // Convert the server's IPv4 address from text into binary format.
     inet_pton(AF_INET, "127.0.0.1", &ServerAddress.sin_addr);
 
     ///----------------------
@@ -339,9 +368,14 @@ int main(void)
     while (true)
     {
         printf("Enter messages : ");
+
+        // Read the user's keyboard input into MessageBuffer.
         if (NULL == fgets(MessageBuffer, DEFAULT_BUFLEN, stdin))
             break;
+
+        // Remove the newline character added by fgets().
         MessageBuffer[strcspn(MessageBuffer, "\n")] = '\0';
+
         // Send the message using packet_send().
         Result = packet_send(MessageBuffer);
 
@@ -357,10 +391,21 @@ int main(void)
     ///----------------------
     /// 6. Close & clean up. shutdown() makes recv() in RecvThread
     ///    return, so we can wait for the thread to end.
+
+    // Stop sending and receiving data through the socket.
     shutdown(g_ConnectSocket, SD_BOTH);
+
+    // Wait until the receiving thread has finished executing.
     WaitForSingleObject(hThread, INFINITE);
+
+    // Release the handle used to manage the receiving thread.
     CloseHandle(hThread);
+
+    // Close the socket connection.
     closesocket(g_ConnectSocket);
+
+    // Release the Winsock library resources.
     WSACleanup();
+
     return 0;
 }
