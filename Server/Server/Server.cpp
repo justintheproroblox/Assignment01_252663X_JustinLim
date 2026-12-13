@@ -438,9 +438,11 @@ bool contains_banned_word(const char Message[])
     // List of banned words.
     const char* BannedWords[] =
     {
-        "badword1",
-        "badword2",
-        "badword3"
+        "shit",
+        "fuck",
+        "bitch",
+        "slut",
+        "cunt"
     };
 
     // Make a copy of the message.
@@ -452,7 +454,7 @@ bool contains_banned_word(const char Message[])
     _strlwr_s(LowerMessage, sizeof(LowerMessage));
 
     // Check every banned word.
-    for (int i = 0; i < 3; ++i)
+    for (int i = 0; i < 5; ++i)
     {
         // Check whether the message contains the current banned word.
         if (strstr(LowerMessage, BannedWords[i]) != NULL)
