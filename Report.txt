@@ -1,0 +1,75 @@
+Features:
+Welcome message and Connection notifications
+When a client successfully connects to the server, they receive a welcome message
+The server also provides information about the current chat session, such as the number of clients already connected
+Other connected clients are notified when a new client joins the chat
+These messages are handled through three functions:
+send_welcome_message() – Sends a welcome message to the newly connected client
+session_info_message() – Provides information about the current chat session
+send_notice_message() – Sends connection notifications to the other clients about a new client
+ 
+Send message to all
+Clients can send normal text messages to the server
+The server receives the message and distributes it to all connected clients
+This allows everyone in the chat room to communicate with one another
+The send_to_all() function handles the broadcasting of messages
+
+Private Messaging (Whisper)
+Clients can send private messages to a specific connected client
+The /w command is used, followed by the recipient's Session ID and the message
+The server identifies the intended recipient and sends the message only to that client
+The whisper_to_one() function handles private messaging
+
+List of all connected clients
+Clients can request a list of all currently connected clients using the /l command
+The server generates a list containing the Session IDs of connected clients
+The send_session_list() function handles the generation and sending of this list
+
+Client Disconnection (Quit Command)
+Clients can disconnect from the server using the /q command
+When a client requests to leave, the server sends a notification to all other connected clients
+The server then closes the client's socket and removes their session information
+The send_quit_message() and close_session() functions handle the disconnection process
+
+Help Command
+Clients can use /h or /help to request information about the available commands
+The server sends the help information back to the requesting client
+The send_help_message() function handles the help command
+
+Banned Words Filter
+The server checks incoming messages against a predefined list of banned words
+If a message contains any of the banned words, the message is rejected and will not be sent to other clients
+The contains_banned_word() function checks whether the message contains any banned words
+The check is case-insensitive, meaning that variations in uppercase and lowercase letters are also detected
+
+
+Packet management design
+The packet format is <Message>
+The packet header < marks the beginning of a packet, it allows the receiving application to identify where a new packet starts
+The packet body Message contains the actual message or command being transmitted, which includes normal chat messages, private messages and server commands
+The packet trailer > marks the end of a packet and allows the receiving application to identify where the packet ends
+
+
+User Guide
+To whisper to a client, type /w [SessionID] [Message]
+To get a list of all connected clients, type /l
+To disconnect from the session, type /q
+To bring up the help menu, type /h
+For the banned words filter, type in a swear word in the chat
+
+
+Location of codes
+Welcome message: Server.cpp send_welcome_message() line 214-234
+Session Info message: Server.cpp session_info_message() line 241-276
+Notice message: Server.cpp send_notice_message() line 282-324
+Send message to all: Server.cpp send_to_all() line 590-614
+Whisper to user: Server.cpp whisper_to_one() line 481-583
+List of all connected clients: Server.cpp send_session_list() line 327-365
+Client disconnection:
+Server.cpp send_quit_message() line 369-404, line 1006
+Client.cpp line 238
+Help command: Server.cpp send_help_message() line 407-433
+Banned words filter: Server.cpp contains_banned_word() line 436-468
+
+All the checkings for which command was typed or whether a message contains a banned word is in Server.cpp line 972-1026
+
